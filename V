@@ -25,30 +25,161 @@ local function bind(signal, fn)
 	return c
 end
 
+
 local Config = {
+    -- VEXEL.XYZ | FISHING
+
     AutoFish = true,
     Mode = "Legit",
     LoopDelay = 0.55,
     CastPower = 0.5,
+
     AutoPerfectThrow = false,
     PerfectMode = "Legit",
     PerfectChance = 100,
+
     MinigameSpeed = "Normal",
     HumanDelayMin = 0.04,
     HumanDelayMax = 0.12,
 
     AutoSell = false,
 
+    -- VEXEL.XYZ | ANTI-CHEAT CONFIGURATION
+
     AntiCheat = {
         Enabled = true,
+
         TeleportDetection = true,
         FlyDetection = true,
         SpeedDetection = true,
+        NoClipDetection = true,
+        InfiniteJumpDetection = true,
+
         MaxViolations = 5,
         CorrectionEnabled = true,
         ResetCharacterOnLimit = true,
+
         CheckInterval = 0.25,
         Debug = false,
+
+        -- False-positive protection
+        SpawnGracePeriod = 3,
+        VehicleGracePeriod = 2,
+        AuthorizedTeleport = true,
+        KnockbackGracePeriod = 1,
+
+        -- Movement validation
+        MaxWalkSpeed = 24,
+        MaxAirTime = 5,
+        TeleportDistance = 65,
+
+        -- Recovery
+        PositionRecovery = true,
+        VelocityRecovery = true,
+        SafeRespawn = true,
+    },
+
+    -- VEXEL.XYZ | ANTI-FALL
+
+    AntiFall = {
+        Enabled = true,
+        FallDamageProtection = true,
+        VehicleExitProtection = true,
+        SafeLanding = true,
+
+        VoidProtection = true,
+        AntiRagdoll = true,
+        KnockbackProtection = true,
+
+        WallCollisionRecovery = true,
+        SpawnProtection = true,
+        ResetRecovery = true,
+
+        SafeTeleport = true,
+        AntiStuck = true,
+
+        VoidLimit = -500,
+        RecoveryDelay = 0.5,
+        SpawnProtectionTime = 3,
+    },
+}
+
+
+local Config = {
+    -- VEXEL.XYZ | FISHING
+
+    AutoFish = true,
+    Mode = "Legit",
+    LoopDelay = 0.55,
+    CastPower = 0.5,
+
+    AutoPerfectThrow = false,
+    PerfectMode = "Legit",
+    PerfectChance = 100,
+
+    MinigameSpeed = "Normal",
+    HumanDelayMin = 0.04,
+    HumanDelayMax = 0.12,
+
+    AutoSell = false,
+
+    -- VEXEL.XYZ | ANTI-CHEAT CONFIGURATION
+
+    AntiCheat = {
+        Enabled = true,
+
+        TeleportDetection = true,
+        FlyDetection = true,
+        SpeedDetection = true,
+        NoClipDetection = true,
+        InfiniteJumpDetection = true,
+
+        MaxViolations = 5,
+        CorrectionEnabled = true,
+        ResetCharacterOnLimit = true,
+
+        CheckInterval = 0.25,
+        Debug = false,
+
+        -- False-positive protection
+        SpawnGracePeriod = 3,
+        VehicleGracePeriod = 2,
+        AuthorizedTeleport = true,
+        KnockbackGracePeriod = 1,
+
+        -- Movement validation
+        MaxWalkSpeed = 24,
+        MaxAirTime = 5,
+        TeleportDistance = 65,
+
+        -- Recovery
+        PositionRecovery = true,
+        VelocityRecovery = true,
+        SafeRespawn = true,
+    },
+
+    -- VEXEL.XYZ | ANTI-FALL
+
+    AntiFall = {
+        Enabled = true,
+        FallDamageProtection = true,
+        VehicleExitProtection = true,
+        SafeLanding = true,
+
+        VoidProtection = true,
+        AntiRagdoll = true,
+        KnockbackProtection = true,
+
+        WallCollisionRecovery = true,
+        SpawnProtection = true,
+        ResetRecovery = true,
+
+        SafeTeleport = true,
+        AntiStuck = true,
+
+        VoidLimit = -500,
+        RecoveryDelay = 0.5,
+        SpawnProtectionTime = 3,
     },
 }
 
