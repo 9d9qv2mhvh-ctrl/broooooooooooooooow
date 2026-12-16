@@ -1,24 +1,13 @@
 -- ============================================================================
--- SCUIExample.lua
--- Demo script for SCUIsource.lua (the "sportsclub" hub lol).
---
--- Layout of the demo:
---   fishing   -> whatever lol shi lolllll
---   Movement  -> sliders, toggles, keybinds, inputs
---   Visuals   -> color pickers, multi dropdown, progress bar
---   Shop      -> empty states + loading indicator
---   Misc      -> labels, paragraphs, dividers, toasts, dialogs, loading
---   Chat      -> tab-level empty state
---   Settings  -> auto-built (theme, accent, scale, compact, background, config)
---
--- NOTE: every callback below only stores values / shows feedback. Plug your own
--- game logic into the marked "YOUR LOGIC HERE" spots.
+-- SCUIExample.lua  (with Player ESP wired into the Visuals tab)
 -- ============================================================================
 
--- Load the library. Pick ONE of these:
 local SCUI = loadstring(game:HttpGet'https://raw.githubusercontent.com/VoxlarWIP/SureCool-UI-bs-name-lol-/refs/heads/main/SCUIsource.lua')()
 
--- Plain table that mirrors every setting. Read from it inside your own loops.
+local Players    = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local LocalPlayer = Players.LocalPlayer
+
 local Config = {
 	AutoFish = true,
 	Mode = "Legit",
@@ -34,15 +23,119 @@ local Config = {
 }
 
 -- ============================================================================
--- CORNER SHARPNESS (optional)
--- Lower numbers = sharper corners, 0 = perfectly square. These must be set
--- BEFORE the window is created. The defaults already match the screenshot.
+-- ESP ENGINE
 -- ============================================================================
--- SCUI.Radius.Window = 4
--- SCUI.Radius.Card = 3
--- SCUI.Radius.Input = 3    -- dropdowns, inputs, search box
--- SCUI.Radius.Button = 3
--- SCUI.Radius.Item = 3     -- sidebar tabs, user card
+local ESPConfig = {
+	Enabled   = false,
+	Boxes     = true,
+	Names     = true,
+	Distance  = false,
+	Health    = false,
+	TeamCheck = false,
+	Color     = Color3.fromRGB(10, 132, 255),
+	MaxDist   = 2000,
+}
+
+local espObjects = {} -- [player] = { highlight, gui, label }
+
+local function removeESP(plr)
+	local o = espObjects[plr]
+	if not o then return end
+	if o.highlight then o.highlight:Destroy() end
+	if o.gui then o.gui:Destroy() end
+	espObjects[plr] = nil
+end
+
+local function createESP(plr)
+	removeESP(plr)
+	local char = plr.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+
+	local hl = Instance.new("Highlight")
+	hl.Name = "VexelESP"
+	hl.Adornee = char
+	hl.FillTransparency = 0.75
+	hl.OutlineTransparency = 0
+	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	hl.Parent = char
+
+	local gui = Instance.new("BillboardGui")
+	gui.Name = "VexelESPTag"
+	gui.Adornee = root
+	gui.AlwaysOnTop = true
+	gui.Size = UDim2.fromOffset(200, 40)
+	gui.StudsOffset = Vector3.new(0, 3.2, 0)
+	gui.Parent = char
+
+	local label = Instance.new("TextLabel")
+	label.BackgroundTransparency = 1
+	label.Size = UDim2.fromScale(1, 1)
+	label.Font = Enum.Font.GothamBold
+	label.TextSize = 13
+	label.TextStrokeTransparency = 0.4
+	label.TextColor3 = Color3.new(1, 1, 1)
+	label.Parent = gui
+
+	espObjects[plr] = { highlight = hl, gui = gui, label = label }
+end
+
+local function clearAllESP()
+	for plr in pairs(espObjects) do removeESP(plr) end
+end
+
+local function hookPlayer(plr)
+	if plr == LocalPlayer then return end
+	plr.CharacterAdded:Connect(function()
+		task.wait(0.2)
+		if ESPConfig.Enabled then createESP(plr) end
+	end)
+	plr.CharacterRemoving:Connect(function() removeESP(plr) end)
+end
+
+for _, p in ipairs(Players:GetPlayers()) do hookPlayer(p) end
+Players.PlayerAdded:Connect(hookPlayer)
+Players.PlayerRemoving:Connect(removeESP)
+
+local espConn = RunService.Heartbeat:Connect(function()
+	if not ESPConfig.Enabled then return end
+	local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			local char = plr.Character
+			local hum  = char and char:FindFirstChildOfClass("Humanoid")
+			local root = char and char:FindFirstChild("HumanoidRootPart")
+			local skip = (not hum) or (not root) or hum.Health <= 0
+				or (ESPConfig.TeamCheck and plr.Team ~= nil and plr.Team == LocalPlayer.Team)
+
+			local dist = (myRoot and root) and (myRoot.Position - root.Position).Magnitude or 0
+			if dist > ESPConfig.MaxDist then skip = true end
+
+			if skip then
+				removeESP(plr)
+			else
+				local o = espObjects[plr]
+				if not o or not o.highlight.Parent then
+					createESP(plr)
+					o = espObjects[plr]
+				end
+				if o then
+					o.highlight.Enabled = ESPConfig.Boxes
+					o.highlight.FillColor = ESPConfig.Color
+					o.highlight.OutlineColor = ESPConfig.Color
+
+					local parts = {}
+					if ESPConfig.Names then parts[#parts + 1] = plr.DisplayName end
+					if ESPConfig.Health then parts[#parts + 1] = ("[%d HP]"):format(math.floor(hum.Health)) end
+					if ESPConfig.Distance then parts[#parts + 1] = ("[%dm]"):format(math.floor(dist)) end
+					o.label.Text = table.concat(parts, " ")
+					o.gui.Enabled = #parts > 0
+				end
+			end
+		end
+	end
+end)
 
 -- ============================================================================
 -- WINDOW
@@ -50,40 +143,38 @@ local Config = {
 local MarketplaceService = game:GetService("MarketplaceService")
 
 local success, GameInfo = pcall(function()
-    return MarketplaceService:GetProductInfo(game.PlaceId)
+	return MarketplaceService:GetProductInfo(game.PlaceId)
 end)
 
 local GameName = success and GameInfo.Name or "Unknown Game"
 
 local Window = SCUI:CreateWindow({
-    Title = "Vexel.xyz",
-    Subtitle = GameName,
-    LogoText = "V",
+	Title = "Vexel.xyz",
+	Subtitle = GameName,
+	LogoText = "V",
 
-    Size = UDim2.fromOffset(561, 543),
-    MinSize = Vector2.new(440, 340),
-    MaxSize = Vector2.new(1100, 900),
+	Size = UDim2.fromOffset(561, 543),
+	MinSize = Vector2.new(440, 340),
+	MaxSize = Vector2.new(1100, 900),
 
-    Theme = "Sportsclub",
-    Scale = 1,
-    AutoScale = true,
-    ToggleKey = Enum.KeyCode.RightShift,
-    ActiveIndicator = true,
-    IconsOnly = false,
-    Compact = false,
-    FloatingButton = nil,
+	Theme = "Sportsclub",
+	Scale = 1,
+	AutoScale = true,
+	ToggleKey = Enum.KeyCode.RightShift,
+	ActiveIndicator = true,
+	IconsOnly = false,
+	Compact = false,
+	FloatingButton = nil,
 
-    User = {
-        Name = "Roblox Premium",
-    },
+	User = {
+		Name = "Roblox Premium",
+	},
 
-    ConfigFolder = "Vexel.xyz",
+	ConfigFolder = "Vexel.xyz",
 })
 
-
 -- ============================================================================
--- SIDEBAR TABS (icons come from the Lucide pack by default)
--- Other packs work too:  Icon = "Material:home"  /  "Phosphor:fish"  /  "SF:gear"
+-- SIDEBAR TABS
 -- ============================================================================
 local Fishing  = Window:AddTab({ Title = "Fishing",  Icon = "fish" })
 local Movement = Window:AddTab({ Title = "Movement", Icon = "footprints" })
@@ -92,29 +183,22 @@ local Shop     = Window:AddTab({ Title = "Shop",     Icon = "coins" })
 local Misc     = Window:AddTab({ Title = "Misc",     Icon = "layers" })
 local Chat     = Window:AddTab({ Title = "Chat",     Icon = "messages-square" })
 
--- Thin lines between the tabs are added automatically.
--- Want a labelled category header instead? Uncomment:
--- Window:AddSeparator("Extras")
-
 -- ============================================================================
--- FISHING  (exact replica of the screenshot)
+-- FISHING
 -- ============================================================================
-
--- A sub-tab is the chip row under the title ("Auto Fish" in the screenshot).
 local AutoFishPage = Fishing:AddSubTab({ Title = "Auto Fish", Icon = "fish" })
 
--- LEFT CARD -------------------------------------------------------------------
 local AutoFish = AutoFishPage:AddSection({
 	Title = "Auto Fish",
 	Icon = "fish",
-	Side = "Left", -- "Left" or "Right"
+	Side = "Left",
 })
 
 AutoFish:AddToggle({
 	Title = "Enabled",
 	Default = true,
-	Flag = "AutoFishEnabled",          -- flags are saved / loaded by the config system
-	Tooltip = "Master switch for the auto fish loop.", -- hover (or hold on mobile) to see it
+	Flag = "AutoFishEnabled",
+	Tooltip = "Master switch for the auto fish loop.",
 	Callback = function(value)
 		Config.AutoFish = value
 		-- YOUR LOGIC HERE: start / stop your loop
@@ -126,21 +210,17 @@ AutoFish:AddDropdown({
 	Values = { "Legit", "Rage" },
 	Default = "Legit",
 	Flag = "AutoFishMode",
-	Callback = function(value)
-		Config.Mode = value
-	end,
+	Callback = function(value) Config.Mode = value end,
 })
 
 AutoFish:AddSlider({
 	Title = "Loop Delay",
 	Min = 0.1,
-	Max = 2.3,       -- chosen so the knob sits exactly where it does in the screenshot
+	Max = 2.3,
 	Increment = 0.05,
 	Default = 0.55,
 	Flag = "LoopDelay",
-	Callback = function(value)
-		Config.LoopDelay = value
-	end,
+	Callback = function(value) Config.LoopDelay = value end,
 })
 
 AutoFish:AddSlider({
@@ -150,12 +230,9 @@ AutoFish:AddSlider({
 	Increment = 0.1,
 	Default = 0.5,
 	Flag = "CastPower",
-	Callback = function(value)
-		Config.CastPower = value
-	end,
+	Callback = function(value) Config.CastPower = value end,
 })
 
--- RIGHT COLUMN: "Throw / Minigame" -------------------------------------------
 local Throw = AutoFishPage:AddSection({
 	Title = "Throw / Minigame",
 	Icon = "fish",
@@ -164,11 +241,9 @@ local Throw = AutoFishPage:AddSection({
 
 Throw:AddToggle({
 	Title = "Auto Perfect Throw",
-	Default = false, -- off toggles dim their label, on toggles brighten it
+	Default = false,
 	Flag = "AutoPerfectThrow",
-	Callback = function(value)
-		Config.AutoPerfectThrow = value
-	end,
+	Callback = function(value) Config.AutoPerfectThrow = value end,
 })
 
 Throw:AddDropdown({
@@ -176,9 +251,7 @@ Throw:AddDropdown({
 	Values = { "Legit", "Perfect" },
 	Default = "Legit",
 	Flag = "PerfectMode",
-	Callback = function(value)
-		Config.PerfectMode = value
-	end,
+	Callback = function(value) Config.PerfectMode = value end,
 })
 
 Throw:AddSlider({
@@ -188,20 +261,16 @@ Throw:AddSlider({
 	Increment = 1,
 	Default = 100,
 	Flag = "PerfectChance",
-	Callback = function(value)
-		Config.PerfectChance = value
-	end,
+	Callback = function(value) Config.PerfectChance = value end,
 })
 
 Throw:AddDropdown({
 	Title = "Minigame Speed",
 	Values = { "Normal", "Fast", "Instant" },
 	Default = "Normal",
-	Open = true, -- starts expanded like the screenshot; remove this line to start closed
+	Open = true,
 	Flag = "MinigameSpeed",
-	Callback = function(value)
-		Config.MinigameSpeed = value
-	end,
+	Callback = function(value) Config.MinigameSpeed = value end,
 })
 
 Throw:AddSlider({
@@ -211,9 +280,7 @@ Throw:AddSlider({
 	Increment = 0.01,
 	Default = 0.04,
 	Flag = "HumanDelayMin",
-	Callback = function(value)
-		Config.HumanDelayMin = value
-	end,
+	Callback = function(value) Config.HumanDelayMin = value end,
 })
 
 Throw:AddSlider({
@@ -223,12 +290,9 @@ Throw:AddSlider({
 	Increment = 0.01,
 	Default = 0.12,
 	Flag = "HumanDelayMax",
-	Callback = function(value)
-		Config.HumanDelayMax = value
-	end,
+	Callback = function(value) Config.HumanDelayMax = value end,
 })
 
--- RIGHT COLUMN: "Sell" --------------------------------------------------------
 local Sell = AutoFishPage:AddSection({
 	Title = "Sell",
 	Icon = "fish",
@@ -239,15 +303,11 @@ Sell:AddToggle({
 	Title = "Auto Sell",
 	Default = false,
 	Flag = "AutoSell",
-	Callback = function(value)
-		Config.AutoSell = value
-	end,
+	Callback = function(value) Config.AutoSell = value end,
 })
 
 Sell:AddButton({
 	Title = "Sell All Now",
-	-- Confirm = true shows a confirmation dialog before the callback runs.
-	-- You can also pass a table: Confirm = { Title = "...", Content = "..." }
 	Callback = function()
 		-- YOUR LOGIC HERE: sell everything
 		SCUI:Notify({ Title = "Sell", Content = "Sell request sent.", Type = "Success" })
@@ -255,7 +315,7 @@ Sell:AddButton({
 })
 
 -- ============================================================================
--- MOVEMENT  (sliders, keybinds, inputs)
+-- MOVEMENT
 -- ============================================================================
 local Speed = Movement:AddSubTab({ Title = "Speed", Icon = "footprints" })
 local Walk = Speed:AddSection({ Title = "Walk", Icon = "footprints", Side = "Left" })
@@ -265,7 +325,7 @@ Walk:AddSlider({
 	Min = 16,
 	Max = 120,
 	Default = 16,
-	Suffix = " st/s",   -- text added after the value
+	Suffix = " st/s",
 	Callback = function(value)
 		-- YOUR LOGIC HERE
 	end,
@@ -280,7 +340,7 @@ Walk:AddToggle({
 Walk:AddKeybind({
 	Title = "Toggle Key",
 	Default = Enum.KeyCode.F,
-	Mode = "Toggle",       -- "Press", "Toggle" or "Hold"
+	Mode = "Toggle",
 	Tooltip = "Click it, then press a key. Esc or Backspace clears it.",
 	Callback = function(state)
 		print("keybind state:", state)
@@ -292,25 +352,21 @@ local Teleport = Speed:AddSection({ Title = "Teleport", Icon = "move", Side = "R
 Teleport:AddInput({
 	Title = "Spot name",
 	Placeholder = "type something...",
-	Callback = function(text)
-		print("input:", text)
-	end,
+	Callback = function(text) print("input:", text) end,
 })
 
 Teleport:AddInput({
 	Title = "Delay (numeric)",
 	Default = 1,
-	Numeric = true,   -- only accepts numbers
+	Numeric = true,
 	Min = 0,
 	Max = 10,
-	Callback = function(n)
-		print("numeric input:", n)
-	end,
+	Callback = function(n) print("numeric input:", n) end,
 })
 
 Teleport:AddButton({
 	Title = "Teleport (with confirmation)",
-	Style = "Danger", -- "Default", "Accent" or "Danger"
+	Style = "Danger",
 	Confirm = { Title = "Teleport?", Content = "You will be moved to the selected spot." },
 	Callback = function()
 		SCUI:Notify({ Title = "Teleport", Content = "Confirmed.", Type = "Info" })
@@ -318,18 +374,49 @@ Teleport:AddButton({
 })
 
 -- ============================================================================
--- VISUALS  (color pickers, multi dropdown, progress bar)
+-- VISUALS  (Player ESP + look settings + progress)
 -- ============================================================================
 local Overlay = Visuals:AddSubTab({ Title = "Overlay", Icon = "eye" })
+
+local ESP = Overlay:AddSection({ Title = "Player ESP", Icon = "eye", Side = "Left" })
+
+ESP:AddToggle({
+	Title = "Enabled",
+	Default = false,
+	Flag = "ESPEnabled",
+	Tooltip = "Master switch for player ESP.",
+	Callback = function(value)
+		ESPConfig.Enabled = value
+		if not value then clearAllESP() end
+	end,
+})
+
+ESP:AddToggle({
+	Title = "Team Check",
+	Default = false,
+	Flag = "ESPTeamCheck",
+	Tooltip = "Hide teammates.",
+	Callback = function(value) ESPConfig.TeamCheck = value end,
+})
+
+ESP:AddSlider({
+	Title = "Max Distance",
+	Min = 100,
+	Max = 5000,
+	Increment = 50,
+	Default = 2000,
+	Suffix = " st",
+	Flag = "ESPMaxDist",
+	Callback = function(value) ESPConfig.MaxDist = value end,
+})
+
 local Look = Overlay:AddSection({ Title = "Look", Icon = "palette", Side = "Left" })
 
 Look:AddColorPicker({
 	Title = "Highlight color",
 	Default = Color3.fromRGB(10, 132, 255),
 	Flag = "HighlightColor",
-	Callback = function(color)
-		-- color is a Color3
-	end,
+	Callback = function(color) ESPConfig.Color = color end,
 })
 
 Look:AddMultiDropdown({
@@ -338,7 +425,12 @@ Look:AddMultiDropdown({
 	Default = { "Boxes", "Names" },
 	Flag = "Elements",
 	Callback = function(list)
-		print("selected:", table.concat(list, ", "))
+		local set = {}
+		for _, v in ipairs(list) do set[v] = true end
+		ESPConfig.Boxes    = set.Boxes    or false
+		ESPConfig.Names    = set.Names    or false
+		ESPConfig.Distance = set.Distance or false
+		ESPConfig.Health   = set.Health   or false
 	end,
 })
 
@@ -353,22 +445,19 @@ Stats:AddButton({
 })
 
 -- ============================================================================
--- SHOP  (empty states + loading indicator)
+-- SHOP
 -- ============================================================================
--- A sub-tab without sections shows an empty state automatically.
 local Items = Shop:AddSubTab({ Title = "Items", Icon = "coins" })
 Items:SetEmptyText("No items yet", "Items will appear here once the shop loads.")
 
 local Upgrades = Shop:AddSubTab({ Title = "Upgrades", Icon = "sparkles" })
 local UpgradeCard = Upgrades:AddSection({ Title = "Upgrades", Icon = "sparkles", Side = "Left" })
 
--- A section with no elements shows a small hint, or add a custom empty state:
 UpgradeCard:AddEmptyState({ Icon = "inbox", Title = "Nothing to buy", Content = "Come back later." })
 
 UpgradeCard:AddButton({
 	Title = "Load shop",
 	Callback = function()
-		-- Window:Loading() dims the window and shows a spinner until you call Stop().
 		local loader = Window:Loading("Loading shop...")
 		task.delay(1.5, function()
 			loader.Stop()
@@ -378,7 +467,7 @@ UpgradeCard:AddButton({
 })
 
 -- ============================================================================
--- MISC  (display components + toasts + dialogs)
+-- MISC
 -- ============================================================================
 local Components = Misc:AddSubTab({ Title = "Components", Icon = "layers" })
 local Display = Components:AddSection({ Title = "Display", Icon = "type", Side = "Left" })
@@ -393,7 +482,6 @@ Display:AddParagraph({
 
 local Feedback = Components:AddSection({ Title = "Feedback", Icon = "bell", Side = "Right" })
 
--- Toasts: Type = "Info" | "Success" | "Warning" | "Error"
 Feedback:AddButton({
 	Title = "Info toast",
 	Callback = function()
@@ -408,7 +496,6 @@ Feedback:AddButton({
 	end,
 })
 
--- Confirmation dialog, called directly
 Feedback:AddButton({
 	Title = "Open dialog",
 	Style = "Accent",
@@ -427,13 +514,12 @@ Feedback:AddButton({
 })
 
 -- ============================================================================
--- CHAT  (tab with no content -> tab-level empty state)
+-- CHAT
 -- ============================================================================
 Chat:SetEmptyText("No messages", "Chat features are coming soon.")
 
 -- ============================================================================
--- SETTINGS  (generated: theme selector, accent picker, UI scale, compact mode,
--- sidebar collapse / icons only, menu key, background, config save / load)
+-- SETTINGS
 -- ============================================================================
 Window:BuildSettingsTab({ Title = "Settings", Icon = "settings" })
 
@@ -443,17 +529,8 @@ Window:BuildSettingsTab({ Title = "Settings", Icon = "settings" })
 Window:SelectTab("Fishing")
 
 SCUI:Notify({
-	Title = "sportsclub",
+	Title = "Vexel.xyz",
 	Content = "Press Ctrl + K to search. Right-click a tab to favorite it.",
 	Type = "Info",
 	Duration = 5,
 })
-
--- Handy API reference:
---   Window:SetTheme("Ocean")             Window:SetAccent(Color3.fromRGB(255, 80, 120))
---   Window:SetScale(0.9)                 Window:SetCompact(true)
---   Window:SetSidebarCollapsed(true)     Window:SetIconsOnly(true)
---   Window:Minimize() / Restore()        Window:Toggle()
---   Window:ToggleFavorite("Fishing")     Window:SetBackground("rbxassetid://0", 0.9)
---   Window:SaveConfig("name")            Window:LoadConfig("name")
---   Window:Destroy()                     SCUI:Unload()
