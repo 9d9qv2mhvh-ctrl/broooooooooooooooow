@@ -1,536 +1,826 @@
 -- ============================================================================
--- SCUIExample.lua  (with Player ESP wired into the Visuals tab)
+-- Vexel.xyz  |  all-in-one (ESP, Aimbot, Movement, World, Utility)
 -- ============================================================================
 
 local SCUI = loadstring(game:HttpGet'https://raw.githubusercontent.com/VoxlarWIP/SureCool-UI-bs-name-lol-/refs/heads/main/SCUIsource.lua')()
 
-local Players    = game:GetService("Players")
-local RunService = game:GetService("RunService")
+local Players          = game:GetService("Players")
+local RunService       = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Lighting         = game:GetService("Lighting")
+local TeleportService  = game:GetService("TeleportService")
+local VirtualUser      = game:GetService("VirtualUser")
+local MarketplaceService = game:GetService("MarketplaceService")
+
 local LocalPlayer = Players.LocalPlayer
+local Camera      = workspace.CurrentCamera
+
+local hasDrawing = type(Drawing) == "table" and type(Drawing.new) == "function"
+
+-- connection tracker so Unload cleans everything
+local conns = {}
+local function bind(signal, fn)
+	local c = signal:Connect(fn)
+	conns[#conns + 1] = c
+	return c
+end
 
 local Config = {
-	AutoFish = true,
-	Mode = "Legit",
-	LoopDelay = 0.55,
-	CastPower = 0.5,
-	AutoPerfectThrow = false,
-	PerfectMode = "Legit",
-	PerfectChance = 100,
-	MinigameSpeed = "Normal",
-	HumanDelayMin = 0.04,
-	HumanDelayMax = 0.12,
-	AutoSell = false,
+    AutoFish = true,
+    Mode = "Legit",
+    LoopDelay = 0.55,
+    CastPower = 0.5,
+    AutoPerfectThrow = false,
+    PerfectMode = "Legit",
+    PerfectChance = 100,
+    MinigameSpeed = "Normal",
+    HumanDelayMin = 0.04,
+    HumanDelayMax = 0.12,
+
+    AutoSell = false,
+
+    AntiCheat = {
+        Enabled = true,
+        TeleportDetection = true,
+        FlyDetection = true,
+        SpeedDetection = true,
+        MaxViolations = 5,
+        CorrectionEnabled = true,
+        ResetCharacterOnLimit = true,
+        CheckInterval = 0.25,
+        Debug = false,
+    },
 }
+
+-- holder for chams / gui objects (hidden from the game when possible)
+local guiParent = (gethui and gethui()) or game:GetService("CoreGui")
+local espFolder = Instance.new("Folder")
+espFolder.Name = "VexelESP"
+if not pcall(function() espFolder.Parent = guiParent end) then
+	espFolder.Parent = LocalPlayer:WaitForChild("PlayerGui")
+end
 
 -- ============================================================================
 -- ESP ENGINE
 -- ============================================================================
-local ESPConfig = {
-	Enabled   = false,
-	Boxes     = true,
-	Names     = true,
-	Distance  = false,
-	Health    = false,
-	TeamCheck = false,
-	Color     = Color3.fromRGB(10, 132, 255),
-	MaxDist   = 2000,
+local ESP = {
+	Enabled = true,
+	TeamCheck = false, TeamColor = false, Rainbow = false, VisCheck = false,
+	MaxDist = 2500, TextSize = 13,
+
+	Boxes = true, BoxStyle = "Corner", BoxFill = false, FillAlpha = 0.12,
+	Names = true, Distance = true, Tool = true,
+	Health = true, Skeleton = false, HeadDot = false,
+	Tracers = false, TracerOrigin = "Bottom",
+	Arrows = true,
+	Chams = false, ChamsFill = 0.6,
+
+	Color    = Color3.fromRGB(255, 70, 70),
+	VisColor = Color3.fromRGB(70, 255, 120),
+	SkelColor = Color3.fromRGB(255, 255, 255),
+	TextColor = Color3.fromRGB(255, 255, 255),
 }
 
-local espObjects = {} -- [player] = { highlight, gui, label }
+local R15 = {
+	{"Head","UpperTorso"},{"UpperTorso","LowerTorso"},
+	{"UpperTorso","LeftUpperArm"},{"LeftUpperArm","LeftLowerArm"},{"LeftLowerArm","LeftHand"},
+	{"UpperTorso","RightUpperArm"},{"RightUpperArm","RightLowerArm"},{"RightLowerArm","RightHand"},
+	{"LowerTorso","LeftUpperLeg"},{"LeftUpperLeg","LeftLowerLeg"},{"LeftLowerLeg","LeftFoot"},
+	{"LowerTorso","RightUpperLeg"},{"RightUpperLeg","RightLowerLeg"},{"RightLowerLeg","RightFoot"},
+}
+local R6 = {
+	{"Head","Torso"},{"Torso","Left Arm"},{"Torso","Right Arm"},{"Torso","Left Leg"},{"Torso","Right Leg"},
+}
 
-local function removeESP(plr)
-	local o = espObjects[plr]
-	if not o then return end
-	if o.highlight then o.highlight:Destroy() end
-	if o.gui then o.gui:Destroy() end
-	espObjects[plr] = nil
+local entries, chams, visCache = {}, {}, {}
+local BLACK = Color3.new(0, 0, 0)
+
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+local function makeEntry()
+	local e = { all = {}, skel = {}, corners = {}, cornersOut = {} }
+	local function add(class, props)
+		local o = Drawing.new(class)
+		for k, v in pairs(props) do o[k] = v end
+		o.Visible = false
+		e.all[#e.all + 1] = o
+		return o
+	end
+	e.fill   = add("Square", { Filled = true, Thickness = 1, ZIndex = 1 })
+	e.boxOut = add("Square", { Filled = false, Thickness = 3, Color = BLACK, ZIndex = 2 })
+	e.box    = add("Square", { Filled = false, Thickness = 1, ZIndex = 3 })
+	for i = 1, 8 do
+		e.cornersOut[i] = add("Line", { Thickness = 3, Color = BLACK, ZIndex = 2 })
+		e.corners[i]    = add("Line", { Thickness = 1, ZIndex = 3 })
+	end
+	e.name   = add("Text", { Center = true, Outline = true, Font = 2, Size = 13, ZIndex = 4 })
+	e.dist   = add("Text", { Center = true, Outline = true, Font = 2, Size = 13, ZIndex = 4 })
+	e.tool   = add("Text", { Center = true, Outline = true, Font = 2, Size = 13, ZIndex = 4 })
+	e.hpText = add("Text", { Center = true, Outline = true, Font = 2, Size = 11, ZIndex = 4 })
+	e.hpBack = add("Square", { Filled = true, Color = BLACK, ZIndex = 2 })
+	e.hpFill = add("Square", { Filled = true, ZIndex = 3 })
+	for i = 1, 14 do e.skel[i] = add("Line", { Thickness = 1, ZIndex = 3 }) end
+	e.tracer = add("Line", { Thickness = 1, ZIndex = 2 })
+	e.head   = add("Circle", { Filled = false, Thickness = 1, NumSides = 20, ZIndex = 3 })
+	e.arrow  = add("Triangle", { Filled = true, ZIndex = 3 })
+	return e
 end
 
-local function createESP(plr)
-	removeESP(plr)
+local function hideEntry(e)
+	for _, o in ipairs(e.all) do o.Visible = false end
+end
+
+local function removeCham(plr)
+	local h = chams[plr]
+	if h then h:Destroy() chams[plr] = nil end
+end
+
+local function removePlayerESP(plr)
+	local e = entries[plr]
+	if e then
+		for _, o in ipairs(e.all) do pcall(function() o:Remove() end) end
+		entries[plr] = nil
+	end
+	removeCham(plr)
+	visCache[plr] = nil
+end
+
+local function hidePlayer(plr)
+	local e = entries[plr]
+	if e then hideEntry(e) end
+	removeCham(plr)
+end
+
+local function isVisible(plr, char, root, camPos, now)
+	local c = visCache[plr]
+	if c and now - c.t < 0.1 then return c.v end
+	rayParams.FilterDescendantsInstances = { LocalPlayer.Character, Camera }
+	local hit = workspace:Raycast(camPos, root.Position - camPos, rayParams)
+	local v = hit == nil or hit.Instance:IsDescendantOf(char)
+	visCache[plr] = { t = now, v = v }
+	return v
+end
+
+local function pickColor(plr, vis)
+	if ESP.Rainbow then return Color3.fromHSV((os.clock() * 0.3) % 1, 1, 1) end
+	if ESP.TeamColor and plr.Team then return plr.TeamColor.Color end
+	if ESP.VisCheck and vis then return ESP.VisColor end
+	return ESP.Color
+end
+
+local function setChams(plr, char, color)
+	if not ESP.Chams then removeCham(plr) return end
+	local h = chams[plr]
+	if not h or not h.Parent or h.Adornee ~= char then
+		if h then h:Destroy() end
+		h = Instance.new("Highlight")
+		h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		h.Adornee = char
+		h.Parent = espFolder
+		chams[plr] = h
+	end
+	h.FillColor = color
+	h.OutlineColor = color
+	h.FillTransparency = ESP.ChamsFill
+	h.OutlineTransparency = 0
+end
+
+local function updatePlayer(plr, vp, camPos, mouse, now)
 	local char = plr.Character
+	local hum  = char and char:FindFirstChildOfClass("Humanoid")
 	local root = char and char:FindFirstChild("HumanoidRootPart")
-	if not root then return end
+	if not (hum and root) or hum.Health <= 0 then return hidePlayer(plr) end
+	if ESP.TeamCheck and plr.Team ~= nil and plr.Team == LocalPlayer.Team then return hidePlayer(plr) end
 
-	local hl = Instance.new("Highlight")
-	hl.Name = "VexelESP"
-	hl.Adornee = char
-	hl.FillTransparency = 0.75
-	hl.OutlineTransparency = 0
-	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-	hl.Parent = char
+	local dist = (root.Position - camPos).Magnitude
+	if dist > ESP.MaxDist then return hidePlayer(plr) end
 
-	local gui = Instance.new("BillboardGui")
-	gui.Name = "VexelESPTag"
-	gui.Adornee = root
-	gui.AlwaysOnTop = true
-	gui.Size = UDim2.fromOffset(200, 40)
-	gui.StudsOffset = Vector3.new(0, 3.2, 0)
-	gui.Parent = char
+	local vis = true
+	if ESP.VisCheck then vis = isVisible(plr, char, root, camPos, now) end
+	local color = pickColor(plr, vis)
+	setChams(plr, char, color)
 
-	local label = Instance.new("TextLabel")
-	label.BackgroundTransparency = 1
-	label.Size = UDim2.fromScale(1, 1)
-	label.Font = Enum.Font.GothamBold
-	label.TextSize = 13
-	label.TextStrokeTransparency = 0.4
-	label.TextColor3 = Color3.new(1, 1, 1)
-	label.Parent = gui
+	if not hasDrawing then return end
+	local e = entries[plr]
+	if not e then e = makeEntry() entries[plr] = e end
 
-	espObjects[plr] = { highlight = hl, gui = gui, label = label }
+	local rp, onScreen = Camera:WorldToViewportPoint(root.Position)
+
+	-- off-screen arrow
+	if not onScreen or rp.Z <= 0 then
+		hideEntry(e)
+		if ESP.Arrows then
+			local rel = Camera.CFrame:PointToObjectSpace(root.Position)
+			local v2 = Vector2.new(rel.X, rel.Z)
+			if v2.Magnitude > 0 then
+				local dir = v2.Unit
+				local center = vp / 2
+				local pos = center + dir * (math.min(vp.X, vp.Y) * 0.4)
+				local perp = Vector2.new(-dir.Y, dir.X)
+				e.arrow.PointA = pos + dir * 12
+				e.arrow.PointB = pos - dir * 6 + perp * 8
+				e.arrow.PointC = pos - dir * 6 - perp * 8
+				e.arrow.Color = color
+				e.arrow.Visible = true
+			end
+		end
+		return
+	end
+	e.arrow.Visible = false
+
+	local top = Camera:WorldToViewportPoint(root.Position + Vector3.new(0, 2.9, 0))
+	local bot = Camera:WorldToViewportPoint(root.Position - Vector3.new(0, 3.1, 0))
+	local h = math.floor(math.max(math.abs(bot.Y - top.Y), 4))
+	local w = math.floor(h * 0.55)
+	local x = math.floor(rp.X - w / 2)
+	local y = math.floor(math.min(top.Y, bot.Y))
+	local cx = x + w / 2
+
+	-- boxes
+	local full   = ESP.Boxes and ESP.BoxStyle == "Full"
+	local corner = ESP.Boxes and ESP.BoxStyle == "Corner"
+
+	e.box.Visible, e.boxOut.Visible = full, full
+	if full then
+		e.box.Position = Vector2.new(x, y);    e.box.Size = Vector2.new(w, h);    e.box.Color = color
+		e.boxOut.Position = Vector2.new(x, y); e.boxOut.Size = Vector2.new(w, h)
+	end
+
+	if corner then
+		local l = math.max(math.floor(math.min(w, h) * 0.3), 3)
+		local P = Vector2.new
+		local pts = {
+			{ P(x, y), P(x + l, y) },         { P(x, y), P(x, y + l) },
+			{ P(x + w, y), P(x + w - l, y) }, { P(x + w, y), P(x + w, y + l) },
+			{ P(x, y + h), P(x + l, y + h) }, { P(x, y + h), P(x, y + h - l) },
+			{ P(x + w, y + h), P(x + w - l, y + h) }, { P(x + w, y + h), P(x + w, y + h - l) },
+		}
+		for i = 1, 8 do
+			local ln, lo = e.corners[i], e.cornersOut[i]
+			ln.From, ln.To, ln.Color, ln.Visible = pts[i][1], pts[i][2], color, true
+			lo.From, lo.To, lo.Visible = pts[i][1], pts[i][2], true
+		end
+	else
+		for i = 1, 8 do e.corners[i].Visible = false e.cornersOut[i].Visible = false end
+	end
+
+	local fillOn = ESP.Boxes and ESP.BoxFill
+	e.fill.Visible = fillOn
+	if fillOn then
+		e.fill.Position = Vector2.new(x, y)
+		e.fill.Size = Vector2.new(w, h)
+		e.fill.Color = color
+		e.fill.Transparency = ESP.FillAlpha
+	end
+
+	-- name
+	e.name.Visible = ESP.Names
+	if ESP.Names then
+		e.name.Text = plr.DisplayName
+		e.name.Size = ESP.TextSize
+		e.name.Color = ESP.TextColor
+		e.name.Position = Vector2.new(cx, y - ESP.TextSize - 3)
+	end
+
+	-- bottom stack: distance, tool
+	local by = y + h + 2
+	e.dist.Visible = ESP.Distance
+	if ESP.Distance then
+		e.dist.Text = ("%dm"):format(math.floor(dist))
+		e.dist.Size = ESP.TextSize
+		e.dist.Color = ESP.TextColor
+		e.dist.Position = Vector2.new(cx, by)
+		by = by + ESP.TextSize
+	end
+	local tool = ESP.Tool and char:FindFirstChildOfClass("Tool")
+	e.tool.Visible = tool ~= nil and tool ~= false
+	if tool then
+		e.tool.Text = tool.Name
+		e.tool.Size = ESP.TextSize
+		e.tool.Color = Color3.fromRGB(255, 220, 120)
+		e.tool.Position = Vector2.new(cx, by)
+	end
+
+	-- health bar
+	local showHp = ESP.Health
+	e.hpBack.Visible, e.hpFill.Visible, e.hpText.Visible = showHp, showHp, showHp
+	if showHp then
+		local pct = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+		local fh = math.max(math.floor(h * pct), 1)
+		local bx = x - 6
+		e.hpBack.Position = Vector2.new(bx - 1, y - 1)
+		e.hpBack.Size = Vector2.new(4, h + 2)
+		e.hpFill.Position = Vector2.new(bx, y + h - fh)
+		e.hpFill.Size = Vector2.new(2, fh)
+		e.hpFill.Color = Color3.fromRGB(255, 50, 50):Lerp(Color3.fromRGB(60, 255, 90), pct)
+		e.hpText.Text = tostring(math.floor(hum.Health))
+		e.hpText.Position = Vector2.new(bx - 10, y + h - fh - 5)
+		e.hpText.Color = e.hpFill.Color
+	end
+
+	-- skeleton
+	if ESP.Skeleton then
+		local list = hum.RigType == Enum.HumanoidRigType.R15 and R15 or R6
+		for i, pr in ipairs(list) do
+			local ln = e.skel[i]
+			local a, b = char:FindFirstChild(pr[1]), char:FindFirstChild(pr[2])
+			if a and b then
+				local pa = Camera:WorldToViewportPoint(a.Position)
+				local pb = Camera:WorldToViewportPoint(b.Position)
+				if pa.Z > 0 and pb.Z > 0 then
+					ln.From = Vector2.new(pa.X, pa.Y)
+					ln.To = Vector2.new(pb.X, pb.Y)
+					ln.Color = ESP.SkelColor
+					ln.Visible = true
+				else ln.Visible = false end
+			else ln.Visible = false end
+		end
+		for i = #list + 1, #e.skel do e.skel[i].Visible = false end
+	else
+		for i = 1, #e.skel do e.skel[i].Visible = false end
+	end
+
+	-- head dot
+	local head = char:FindFirstChild("Head")
+	e.head.Visible = ESP.HeadDot and head ~= nil
+	if ESP.HeadDot and head then
+		local hp = Camera:WorldToViewportPoint(head.Position)
+		e.head.Position = Vector2.new(hp.X, hp.Y)
+		e.head.Radius = math.max(h * 0.09, 2)
+		e.head.Color = color
+	end
+
+	-- tracer
+	e.tracer.Visible = ESP.Tracers
+	if ESP.Tracers then
+		local origin
+		if ESP.TracerOrigin == "Center" then origin = vp / 2
+		elseif ESP.TracerOrigin == "Mouse" then origin = mouse
+		else origin = Vector2.new(vp.X / 2, vp.Y) end
+		e.tracer.From = origin
+		e.tracer.To = Vector2.new(cx, y + h)
+		e.tracer.Color = color
+	end
 end
 
-local function clearAllESP()
-	for plr in pairs(espObjects) do removeESP(plr) end
+local espHidden = false
+local function hideAllESP()
+	for _, e in pairs(entries) do hideEntry(e) end
+	for plr in pairs(chams) do removeCham(plr) end
 end
 
-local function hookPlayer(plr)
-	if plr == LocalPlayer then return end
-	plr.CharacterAdded:Connect(function()
-		task.wait(0.2)
-		if ESPConfig.Enabled then createESP(plr) end
-	end)
-	plr.CharacterRemoving:Connect(function() removeESP(plr) end)
+bind(RunService.RenderStepped, function()
+	Camera = workspace.CurrentCamera
+	if not ESP.Enabled then
+		if not espHidden then hideAllESP() espHidden = true end
+		return
+	end
+	espHidden = false
+	local vp = Camera.ViewportSize
+	local camPos = Camera.CFrame.Position
+	local mouse = UserInputService:GetMouseLocation()
+	local now = os.clock()
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			pcall(updatePlayer, plr, vp, camPos, mouse, now)
+		end
+	end
+end)
+
+bind(Players.PlayerRemoving, removePlayerESP)
+
+-- ============================================================================
+-- AIMBOT + TRIGGERBOT
+-- ============================================================================
+local Aim = {
+	Enabled = false, Part = "Head", FOV = 150, Smooth = 0.25, Predict = 0,
+	TeamCheck = false, WallCheck = false, ShowFOV = true, HoldRMB = true, MaxDist = 1000,
+	Trigger = false, TriggerDelay = 0.1,
+}
+
+local fovCircle
+if hasDrawing then
+	fovCircle = Drawing.new("Circle")
+	fovCircle.Thickness = 1
+	fovCircle.NumSides = 64
+	fovCircle.Filled = false
+	fovCircle.Color = Color3.new(1, 1, 1)
+	fovCircle.Visible = false
 end
 
-for _, p in ipairs(Players:GetPlayers()) do hookPlayer(p) end
-Players.PlayerAdded:Connect(hookPlayer)
-Players.PlayerRemoving:Connect(removeESP)
+local function getAimPart(char)
+	if Aim.Part == "Torso" then
+		return char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso") or char:FindFirstChild("HumanoidRootPart")
+	end
+	return char:FindFirstChild(Aim.Part) or char:FindFirstChild("HumanoidRootPart")
+end
 
-local espConn = RunService.Heartbeat:Connect(function()
-	if not ESPConfig.Enabled then return end
+local function getAimTarget(mouse)
 	local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-
+	local best, bestDist = nil, Aim.FOV
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr ~= LocalPlayer then
 			local char = plr.Character
 			local hum  = char and char:FindFirstChildOfClass("Humanoid")
-			local root = char and char:FindFirstChild("HumanoidRootPart")
-			local skip = (not hum) or (not root) or hum.Health <= 0
-				or (ESPConfig.TeamCheck and plr.Team ~= nil and plr.Team == LocalPlayer.Team)
-
-			local dist = (myRoot and root) and (myRoot.Position - root.Position).Magnitude or 0
-			if dist > ESPConfig.MaxDist then skip = true end
-
-			if skip then
-				removeESP(plr)
-			else
-				local o = espObjects[plr]
-				if not o or not o.highlight.Parent then
-					createESP(plr)
-					o = espObjects[plr]
+			local part = char and getAimPart(char)
+			if hum and part and hum.Health > 0
+				and not (Aim.TeamCheck and plr.Team ~= nil and plr.Team == LocalPlayer.Team) then
+				local wd = myRoot and (myRoot.Position - part.Position).Magnitude or 0
+				if wd <= Aim.MaxDist then
+					local sp, on = Camera:WorldToViewportPoint(part.Position)
+					if on and sp.Z > 0 then
+						local d = (Vector2.new(sp.X, sp.Y) - mouse).Magnitude
+						if d < bestDist then
+							local ok = true
+							if Aim.WallCheck then
+								rayParams.FilterDescendantsInstances = { LocalPlayer.Character, Camera }
+								local origin = Camera.CFrame.Position
+								local hit = workspace:Raycast(origin, part.Position - origin, rayParams)
+								ok = hit == nil or hit.Instance:IsDescendantOf(char)
+							end
+							if ok then best, bestDist = part, d end
+						end
+					end
 				end
-				if o then
-					o.highlight.Enabled = ESPConfig.Boxes
-					o.highlight.FillColor = ESPConfig.Color
-					o.highlight.OutlineColor = ESPConfig.Color
+			end
+		end
+	end
+	return best
+end
 
-					local parts = {}
-					if ESPConfig.Names then parts[#parts + 1] = plr.DisplayName end
-					if ESPConfig.Health then parts[#parts + 1] = ("[%d HP]"):format(math.floor(hum.Health)) end
-					if ESPConfig.Distance then parts[#parts + 1] = ("[%dm]"):format(math.floor(dist)) end
-					o.label.Text = table.concat(parts, " ")
-					o.gui.Enabled = #parts > 0
-				end
+local lastShot = 0
+bind(RunService.RenderStepped, function(dt)
+	local mouse = UserInputService:GetMouseLocation()
+	if fovCircle then
+		fovCircle.Visible = Aim.Enabled and Aim.ShowFOV
+		fovCircle.Radius = Aim.FOV
+		fovCircle.Position = mouse
+	end
+
+	if Aim.Enabled then
+		local holding = (not Aim.HoldRMB) or UserInputService.TouchEnabled
+			or UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+		if holding then
+			local target = getAimTarget(mouse)
+			if target then
+				local pos = target.Position
+				if Aim.Predict > 0 then pos = pos + target.AssemblyLinearVelocity * Aim.Predict end
+				local goal = CFrame.new(Camera.CFrame.Position, pos)
+				local alpha = 1 - (1 - math.clamp(Aim.Smooth, 0.01, 1)) ^ (dt * 60)
+				Camera.CFrame = Camera.CFrame:Lerp(goal, alpha)
+			end
+		end
+	end
+
+	if Aim.Trigger and mouse1click and os.clock() - lastShot > Aim.TriggerDelay then
+		local ray = Camera:ViewportPointToRay(mouse.X, mouse.Y)
+		rayParams.FilterDescendantsInstances = { LocalPlayer.Character, Camera }
+		local hit = workspace:Raycast(ray.Origin, ray.Direction * 2000, rayParams)
+		if hit then
+			local model = hit.Instance:FindFirstAncestorOfClass("Model")
+			local p = model and Players:GetPlayerFromCharacter(model)
+			local hum = model and model:FindFirstChildOfClass("Humanoid")
+			if p and p ~= LocalPlayer and hum and hum.Health > 0
+				and not (Aim.TeamCheck and p.Team ~= nil and p.Team == LocalPlayer.Team) then
+				lastShot = os.clock()
+				mouse1click()
 			end
 		end
 	end
 end)
 
 -- ============================================================================
--- WINDOW
+-- MOVEMENT / WORLD / UTILITY
 -- ============================================================================
-local MarketplaceService = game:GetService("MarketplaceService")
+local Move = {
+	SpeedOn = false, Speed = 16, JumpOn = false, Jump = 50, InfJump = false,
+	Noclip = false, Fly = false, FlySpeed = 60, ClickTP = false,
+	Fullbright = false, FOVOn = false, FOV = 90, AntiAFK = true,
+}
 
-local success, GameInfo = pcall(function()
-	return MarketplaceService:GetProductInfo(game.PlaceId)
+local function getHum()
+	local c = LocalPlayer.Character
+	return c and c:FindFirstChildOfClass("Humanoid"), c and c:FindFirstChild("HumanoidRootPart")
+end
+
+bind(RunService.Heartbeat, function()
+	local hum = getHum()
+	if hum then
+		if Move.SpeedOn then hum.WalkSpeed = Move.Speed end
+		if Move.JumpOn then hum.UseJumpPower = true hum.JumpPower = Move.Jump end
+	end
 end)
 
+bind(UserInputService.JumpRequest, function()
+	if Move.InfJump then
+		local hum = getHum()
+		if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+	end
+end)
+
+bind(RunService.Stepped, function()
+	if not Move.Noclip then return end
+	local char = LocalPlayer.Character
+	if not char then return end
+	for _, p in ipairs(char:GetDescendants()) do
+		if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
+	end
+end)
+
+-- fly
+local flyBV, flyBG
+local function stopFly()
+	if flyBV then flyBV:Destroy() flyBV = nil end
+	if flyBG then flyBG:Destroy() flyBG = nil end
+	local hum = getHum()
+	if hum then hum.PlatformStand = false end
+end
+
+bind(RunService.RenderStepped, function()
+	if not Move.Fly then
+		if flyBV then stopFly() end
+		return
+	end
+	local hum, root = getHum()
+	if not hum or not root then return end
+	if not flyBV or flyBV.Parent ~= root then
+		stopFly()
+		flyBV = Instance.new("BodyVelocity")
+		flyBV.MaxForce = Vector3.new(1e9, 1e9, 1e9)
+		flyBV.Velocity = Vector3.zero
+		flyBV.Parent = root
+		flyBG = Instance.new("BodyGyro")
+		flyBG.MaxTorque = Vector3.new(1e9, 1e9, 1e9)
+		flyBG.P = 1e4
+		flyBG.Parent = root
+	end
+	hum.PlatformStand = true
+	local cf = Camera.CFrame
+	local dir = Vector3.zero
+	if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir += cf.LookVector end
+	if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir -= cf.LookVector end
+	if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir += cf.RightVector end
+	if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir -= cf.RightVector end
+	if UserInputService:IsKeyDown(Enum.KeyCode.Space) then dir += Vector3.yAxis end
+	if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then dir -= Vector3.yAxis end
+	flyBV.Velocity = dir.Magnitude > 0 and dir.Unit * Move.FlySpeed or Vector3.zero
+	flyBG.CFrame = cf
+end)
+
+-- ctrl + click teleport
+bind(UserInputService.InputBegan, function(input, gp)
+	if gp or not Move.ClickTP then return end
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		and UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+		local _, root = getHum()
+		if not root then return end
+		local m = UserInputService:GetMouseLocation()
+		local ray = Camera:ViewportPointToRay(m.X, m.Y)
+		rayParams.FilterDescendantsInstances = { LocalPlayer.Character }
+		local hit = workspace:Raycast(ray.Origin, ray.Direction * 5000, rayParams)
+		if hit then root.CFrame = CFrame.new(hit.Position + Vector3.new(0, 4, 0)) end
+	end
+end)
+
+-- fullbright + fov
+local origLight = {
+	Brightness = Lighting.Brightness, ClockTime = Lighting.ClockTime, FogEnd = Lighting.FogEnd,
+	GlobalShadows = Lighting.GlobalShadows, Ambient = Lighting.Ambient, OutdoorAmbient = Lighting.OutdoorAmbient,
+}
+local function restoreLight()
+	for k, v in pairs(origLight) do Lighting[k] = v end
+end
+bind(RunService.Heartbeat, function()
+	if Move.Fullbright then
+		Lighting.Brightness = 2
+		Lighting.ClockTime = 14
+		Lighting.FogEnd = 1e6
+		Lighting.GlobalShadows = false
+		Lighting.Ambient = Color3.fromRGB(178, 178, 178)
+		Lighting.OutdoorAmbient = Color3.fromRGB(178, 178, 178)
+	end
+	if Move.FOVOn then Camera.FieldOfView = Move.FOV end
+end)
+
+-- anti afk
+bind(LocalPlayer.Idled, function()
+	if Move.AntiAFK then
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton2(Vector2.new())
+	end
+end)
+
+-- ============================================================================
+-- WINDOW
+-- ============================================================================
+local success, GameInfo = pcall(function() return MarketplaceService:GetProductInfo(game.PlaceId) end)
 local GameName = success and GameInfo.Name or "Unknown Game"
 
 local Window = SCUI:CreateWindow({
-	Title = "Vexel.xyz",
-	Subtitle = GameName,
-	LogoText = "V",
-
-	Size = UDim2.fromOffset(561, 543),
-	MinSize = Vector2.new(440, 340),
-	MaxSize = Vector2.new(1100, 900),
-
-	Theme = "Sportsclub",
-	Scale = 1,
-	AutoScale = true,
-	ToggleKey = Enum.KeyCode.RightShift,
-	ActiveIndicator = true,
-	IconsOnly = false,
-	Compact = false,
-	FloatingButton = nil,
-
-	User = {
-		Name = "Roblox Premium",
-	},
-
+	Title = "Vexel.xyz", Subtitle = GameName, LogoText = "V",
+	Size = UDim2.fromOffset(600, 560), MinSize = Vector2.new(440, 340), MaxSize = Vector2.new(1100, 900),
+	Theme = "Sportsclub", Scale = 1, AutoScale = true, ToggleKey = Enum.KeyCode.RightShift,
+	ActiveIndicator = true, IconsOnly = false, Compact = false, FloatingButton = nil,
+	User = { Name = "Roblox Premium" },
 	ConfigFolder = "Vexel.xyz",
 })
 
--- ============================================================================
--- SIDEBAR TABS
--- ============================================================================
 local Fishing  = Window:AddTab({ Title = "Fishing",  Icon = "fish" })
-local Movement = Window:AddTab({ Title = "Movement", Icon = "footprints" })
+local Combat   = Window:AddTab({ Title = "Combat",   Icon = "crosshair" })
 local Visuals  = Window:AddTab({ Title = "Visuals",  Icon = "eye" })
+local Movement = Window:AddTab({ Title = "Movement", Icon = "footprints" })
 local Shop     = Window:AddTab({ Title = "Shop",     Icon = "coins" })
 local Misc     = Window:AddTab({ Title = "Misc",     Icon = "layers" })
 local Chat     = Window:AddTab({ Title = "Chat",     Icon = "messages-square" })
 
+-- tiny helpers
+local function tog(sec, title, tbl, key, flag, tip, after)
+	sec:AddToggle({ Title = title, Default = tbl[key], Flag = flag, Tooltip = tip,
+		Callback = function(v) tbl[key] = v if after then after(v) end end })
+end
+local function sld(sec, title, tbl, key, flag, min, max, inc, suffix)
+	sec:AddSlider({ Title = title, Min = min, Max = max, Increment = inc, Default = tbl[key], Suffix = suffix, Flag = flag,
+		Callback = function(v) tbl[key] = v end })
+end
+local function col(sec, title, tbl, key, flag)
+	sec:AddColorPicker({ Title = title, Default = tbl[key], Flag = flag,
+		Callback = function(c) tbl[key] = c end })
+end
+local function drop(sec, title, values, tbl, key, flag)
+	sec:AddDropdown({ Title = title, Values = values, Default = tbl[key], Flag = flag,
+		Callback = function(v) tbl[key] = v end })
+end
+
 -- ============================================================================
--- FISHING
+-- FISHING (your original page, add your own logic in the callbacks)
 -- ============================================================================
 local AutoFishPage = Fishing:AddSubTab({ Title = "Auto Fish", Icon = "fish" })
 
-local AutoFish = AutoFishPage:AddSection({
-	Title = "Auto Fish",
-	Icon = "fish",
-	Side = "Left",
-})
-
-AutoFish:AddToggle({
-	Title = "Enabled",
-	Default = true,
-	Flag = "AutoFishEnabled",
+local AutoFish = AutoFishPage:AddSection({ Title = "Auto Fish", Icon = "fish", Side = "Left" })
+AutoFish:AddToggle({ Title = "Enabled", Default = true, Flag = "AutoFishEnabled",
 	Tooltip = "Master switch for the auto fish loop.",
-	Callback = function(value)
-		Config.AutoFish = value
-		-- YOUR LOGIC HERE: start / stop your loop
-	end,
-})
+	Callback = function(v) Config.AutoFish = v end })
+AutoFish:AddDropdown({ Title = "Mode", Values = { "Legit", "Rage" }, Default = "Legit", Flag = "AutoFishMode",
+	Callback = function(v) Config.Mode = v end })
+AutoFish:AddSlider({ Title = "Loop Delay", Min = 0.1, Max = 2.3, Increment = 0.05, Default = 0.55, Flag = "LoopDelay",
+	Callback = function(v) Config.LoopDelay = v end })
+AutoFish:AddSlider({ Title = "Cast Power", Min = 0.1, Max = 1, Increment = 0.1, Default = 0.5, Flag = "CastPower",
+	Callback = function(v) Config.CastPower = v end })
 
-AutoFish:AddDropdown({
-	Title = "Mode",
-	Values = { "Legit", "Rage" },
-	Default = "Legit",
-	Flag = "AutoFishMode",
-	Callback = function(value) Config.Mode = value end,
-})
+local Throw = AutoFishPage:AddSection({ Title = "Throw / Minigame", Icon = "fish", Side = "Right" })
+Throw:AddToggle({ Title = "Auto Perfect Throw", Default = false, Flag = "AutoPerfectThrow",
+	Callback = function(v) Config.AutoPerfectThrow = v end })
+Throw:AddDropdown({ Title = "Perfect Mode", Values = { "Legit", "Perfect" }, Default = "Legit", Flag = "PerfectMode",
+	Callback = function(v) Config.PerfectMode = v end })
+Throw:AddSlider({ Title = "Perfect Chance", Min = 0, Max = 100, Increment = 1, Default = 100, Flag = "PerfectChance",
+	Callback = function(v) Config.PerfectChance = v end })
+Throw:AddDropdown({ Title = "Minigame Speed", Values = { "Normal", "Fast", "Instant" }, Default = "Normal", Open = true, Flag = "MinigameSpeed",
+	Callback = function(v) Config.MinigameSpeed = v end })
+Throw:AddSlider({ Title = "Human Delay Min", Min = 0, Max = 0.25, Increment = 0.01, Default = 0.04, Flag = "HumanDelayMin",
+	Callback = function(v) Config.HumanDelayMin = v end })
+Throw:AddSlider({ Title = "Human Delay Max", Min = 0, Max = 0.33, Increment = 0.01, Default = 0.12, Flag = "HumanDelayMax",
+	Callback = function(v) Config.HumanDelayMax = v end })
 
-AutoFish:AddSlider({
-	Title = "Loop Delay",
-	Min = 0.1,
-	Max = 2.3,
-	Increment = 0.05,
-	Default = 0.55,
-	Flag = "LoopDelay",
-	Callback = function(value) Config.LoopDelay = value end,
-})
+local Sell = AutoFishPage:AddSection({ Title = "Sell", Icon = "fish", Side = "Right" })
+Sell:AddToggle({ Title = "Auto Sell", Default = false, Flag = "AutoSell", Callback = function(v) Config.AutoSell = v end })
+Sell:AddButton({ Title = "Sell All Now", Callback = function()
+	SCUI:Notify({ Title = "Sell", Content = "Sell request sent.", Type = "Success" })
+end })
 
-AutoFish:AddSlider({
-	Title = "Cast Power",
-	Min = 0.1,
-	Max = 1,
-	Increment = 0.1,
-	Default = 0.5,
-	Flag = "CastPower",
-	Callback = function(value) Config.CastPower = value end,
-})
+-- ============================================================================
+-- COMBAT
+-- ============================================================================
+local AimPage = Combat:AddSubTab({ Title = "Aimbot", Icon = "crosshair" })
 
-local Throw = AutoFishPage:AddSection({
-	Title = "Throw / Minigame",
-	Icon = "fish",
-	Side = "Right",
-})
+local A1 = AimPage:AddSection({ Title = "Aimbot", Icon = "crosshair", Side = "Left" })
+tog(A1, "Enabled", Aim, "Enabled", "AimEnabled")
+tog(A1, "Hold Right Click", Aim, "HoldRMB", "AimHold", "Only aim while right mouse is held. Ignored on mobile.")
+drop(A1, "Target Part", { "Head", "Torso", "HumanoidRootPart" }, Aim, "Part", "AimPart")
+sld(A1, "Smoothness", Aim, "Smooth", "AimSmooth", 0.05, 1, 0.05)
+sld(A1, "Prediction", Aim, "Predict", "AimPredict", 0, 0.3, 0.01)
+sld(A1, "FOV Radius", Aim, "FOV", "AimFOV", 20, 600, 5)
 
-Throw:AddToggle({
-	Title = "Auto Perfect Throw",
-	Default = false,
-	Flag = "AutoPerfectThrow",
-	Callback = function(value) Config.AutoPerfectThrow = value end,
-})
+local A2 = AimPage:AddSection({ Title = "Checks", Icon = "shield", Side = "Right" })
+tog(A2, "Team Check", Aim, "TeamCheck", "AimTeam")
+tog(A2, "Wall Check", Aim, "WallCheck", "AimWall", "Skip players behind walls.")
+tog(A2, "Show FOV Circle", Aim, "ShowFOV", "AimShowFOV")
+sld(A2, "Max Distance", Aim, "MaxDist", "AimDist", 100, 3000, 50, " st")
 
-Throw:AddDropdown({
-	Title = "Perfect Mode",
-	Values = { "Legit", "Perfect" },
-	Default = "Legit",
-	Flag = "PerfectMode",
-	Callback = function(value) Config.PerfectMode = value end,
-})
+local A3 = AimPage:AddSection({ Title = "Triggerbot", Icon = "mouse-pointer", Side = "Right" })
+tog(A3, "Enabled", Aim, "Trigger", "TriggerOn", "Auto-clicks when your cursor is on an enemy. Needs mouse1click support.")
+sld(A3, "Delay", Aim, "TriggerDelay", "TriggerDelay", 0, 0.5, 0.01, " s")
 
-Throw:AddSlider({
-	Title = "Perfect Chance",
-	Min = 0,
-	Max = 100,
-	Increment = 1,
-	Default = 100,
-	Flag = "PerfectChance",
-	Callback = function(value) Config.PerfectChance = value end,
-})
+-- ============================================================================
+-- VISUALS
+-- ============================================================================
+local PlayersPage = Visuals:AddSubTab({ Title = "Players", Icon = "eye" })
 
-Throw:AddDropdown({
-	Title = "Minigame Speed",
-	Values = { "Normal", "Fast", "Instant" },
-	Default = "Normal",
-	Open = true,
-	Flag = "MinigameSpeed",
-	Callback = function(value) Config.MinigameSpeed = value end,
-})
+local E1 = PlayersPage:AddSection({ Title = "ESP", Icon = "eye", Side = "Left" })
+tog(E1, "Enabled", ESP, "Enabled", "ESPEnabled", "Master switch for player ESP.")
+tog(E1, "Team Check", ESP, "TeamCheck", "ESPTeamCheck", "Hide teammates.")
+tog(E1, "Team Colors", ESP, "TeamColor", "ESPTeamColor")
+tog(E1, "Visible Check", ESP, "VisCheck", "ESPVisCheck", "Different color when the player is not behind a wall.")
+tog(E1, "Rainbow", ESP, "Rainbow", "ESPRainbow")
+sld(E1, "Max Distance", ESP, "MaxDist", "ESPMaxDist", 100, 10000, 100, " st")
+sld(E1, "Text Size", ESP, "TextSize", "ESPTextSize", 10, 20, 1)
 
-Throw:AddSlider({
-	Title = "Human Delay Min",
-	Min = 0,
-	Max = 0.25,
-	Increment = 0.01,
-	Default = 0.04,
-	Flag = "HumanDelayMin",
-	Callback = function(value) Config.HumanDelayMin = value end,
-})
+local E2 = PlayersPage:AddSection({ Title = "Elements", Icon = "layers", Side = "Left" })
+tog(E2, "Boxes", ESP, "Boxes", "ESPBoxes")
+drop(E2, "Box Style", { "Corner", "Full" }, ESP, "BoxStyle", "ESPBoxStyle")
+tog(E2, "Box Fill", ESP, "BoxFill", "ESPBoxFill")
+tog(E2, "Names", ESP, "Names", "ESPNames")
+tog(E2, "Distance", ESP, "Distance", "ESPDistance")
+tog(E2, "Held Tool", ESP, "Tool", "ESPTool")
+tog(E2, "Health Bar", ESP, "Health", "ESPHealth")
+tog(E2, "Skeleton", ESP, "Skeleton", "ESPSkeleton")
+tog(E2, "Head Dot", ESP, "HeadDot", "ESPHeadDot")
+tog(E2, "Off-screen Arrows", ESP, "Arrows", "ESPArrows")
 
-Throw:AddSlider({
-	Title = "Human Delay Max",
-	Min = 0,
-	Max = 0.33,
-	Increment = 0.01,
-	Default = 0.12,
-	Flag = "HumanDelayMax",
-	Callback = function(value) Config.HumanDelayMax = value end,
-})
+local E3 = PlayersPage:AddSection({ Title = "Tracers / Chams", Icon = "activity", Side = "Right" })
+tog(E3, "Tracers", ESP, "Tracers", "ESPTracers")
+drop(E3, "Tracer Origin", { "Bottom", "Center", "Mouse" }, ESP, "TracerOrigin", "ESPTracerOrigin")
+tog(E3, "Chams", ESP, "Chams", "ESPChams", "Glowing see-through outline. Roblox draws about 31 at once.")
+sld(E3, "Chams Fill Transparency", ESP, "ChamsFill", "ESPChamsFill", 0, 1, 0.05)
 
-local Sell = AutoFishPage:AddSection({
-	Title = "Sell",
-	Icon = "fish",
-	Side = "Right",
-})
+local E4 = PlayersPage:AddSection({ Title = "Colors", Icon = "palette", Side = "Right" })
+col(E4, "ESP Color", ESP, "Color", "ESPColor")
+col(E4, "Visible Color", ESP, "VisColor", "ESPVisColor")
+col(E4, "Skeleton Color", ESP, "SkelColor", "ESPSkelColor")
+col(E4, "Text Color", ESP, "TextColor", "ESPTextColor")
 
-Sell:AddToggle({
-	Title = "Auto Sell",
-	Default = false,
-	Flag = "AutoSell",
-	Callback = function(value) Config.AutoSell = value end,
-})
-
-Sell:AddButton({
-	Title = "Sell All Now",
-	Callback = function()
-		-- YOUR LOGIC HERE: sell everything
-		SCUI:Notify({ Title = "Sell", Content = "Sell request sent.", Type = "Success" })
-	end,
-})
+local WorldPage = Visuals:AddSubTab({ Title = "World", Icon = "sun" })
+local W1 = WorldPage:AddSection({ Title = "World", Icon = "sun", Side = "Left" })
+tog(W1, "Fullbright", Move, "Fullbright", "Fullbright", "Removes darkness and fog.", function(v)
+	if not v then restoreLight() end
+end)
+tog(W1, "Custom FOV", Move, "FOVOn", "FOVOn")
+sld(W1, "Field of View", Move, "FOV", "FOVValue", 40, 120, 1)
 
 -- ============================================================================
 -- MOVEMENT
 -- ============================================================================
-local Speed = Movement:AddSubTab({ Title = "Speed", Icon = "footprints" })
-local Walk = Speed:AddSection({ Title = "Walk", Icon = "footprints", Side = "Left" })
+local SpeedPage = Movement:AddSubTab({ Title = "Speed", Icon = "footprints" })
 
-Walk:AddSlider({
-	Title = "Walk Speed",
-	Min = 16,
-	Max = 120,
-	Default = 16,
-	Suffix = " st/s",
-	Callback = function(value)
-		-- YOUR LOGIC HERE
-	end,
-})
+local M1 = SpeedPage:AddSection({ Title = "Walk", Icon = "footprints", Side = "Left" })
+tog(M1, "Speed Enabled", Move, "SpeedOn", "SpeedOn", nil, function(v)
+	if not v then local h = getHum() if h then h.WalkSpeed = 16 end end
+end)
+sld(M1, "Walk Speed", Move, "Speed", "WalkSpeed", 16, 200, 1, " st/s")
+tog(M1, "Jump Power Enabled", Move, "JumpOn", "JumpOn")
+sld(M1, "Jump Power", Move, "Jump", "JumpPower", 50, 300, 1)
+tog(M1, "Infinite Jump", Move, "InfJump", "InfJump")
 
-Walk:AddToggle({
-	Title = "Infinite Jump",
-	Default = false,
-	Callback = function(value) end,
-})
-
-Walk:AddKeybind({
-	Title = "Toggle Key",
-	Default = Enum.KeyCode.F,
-	Mode = "Toggle",
-	Tooltip = "Click it, then press a key. Esc or Backspace clears it.",
-	Callback = function(state)
-		print("keybind state:", state)
-	end,
-})
-
-local Teleport = Speed:AddSection({ Title = "Teleport", Icon = "move", Side = "Right" })
-
-Teleport:AddInput({
-	Title = "Spot name",
-	Placeholder = "type something...",
-	Callback = function(text) print("input:", text) end,
-})
-
-Teleport:AddInput({
-	Title = "Delay (numeric)",
-	Default = 1,
-	Numeric = true,
-	Min = 0,
-	Max = 10,
-	Callback = function(n) print("numeric input:", n) end,
-})
-
-Teleport:AddButton({
-	Title = "Teleport (with confirmation)",
-	Style = "Danger",
-	Confirm = { Title = "Teleport?", Content = "You will be moved to the selected spot." },
-	Callback = function()
-		SCUI:Notify({ Title = "Teleport", Content = "Confirmed.", Type = "Info" })
-	end,
-})
+local M2 = SpeedPage:AddSection({ Title = "Fly / Noclip", Icon = "move", Side = "Right" })
+tog(M2, "Noclip", Move, "Noclip", "Noclip")
+tog(M2, "Fly", Move, "Fly", "Fly", "WASD to move, Space up, Shift down.")
+sld(M2, "Fly Speed", Move, "FlySpeed", "FlySpeed", 10, 250, 1)
+tog(M2, "Ctrl + Click Teleport", Move, "ClickTP", "ClickTP", "Hold Left Ctrl and click to teleport.")
 
 -- ============================================================================
--- VISUALS  (Player ESP + look settings + progress)
--- ============================================================================
-local Overlay = Visuals:AddSubTab({ Title = "Overlay", Icon = "eye" })
-
-local ESP = Overlay:AddSection({ Title = "Player ESP", Icon = "eye", Side = "Left" })
-
-ESP:AddToggle({
-	Title = "Enabled",
-	Default = false,
-	Flag = "ESPEnabled",
-	Tooltip = "Master switch for player ESP.",
-	Callback = function(value)
-		ESPConfig.Enabled = value
-		if not value then clearAllESP() end
-	end,
-})
-
-ESP:AddToggle({
-	Title = "Team Check",
-	Default = false,
-	Flag = "ESPTeamCheck",
-	Tooltip = "Hide teammates.",
-	Callback = function(value) ESPConfig.TeamCheck = value end,
-})
-
-ESP:AddSlider({
-	Title = "Max Distance",
-	Min = 100,
-	Max = 5000,
-	Increment = 50,
-	Default = 2000,
-	Suffix = " st",
-	Flag = "ESPMaxDist",
-	Callback = function(value) ESPConfig.MaxDist = value end,
-})
-
-local Look = Overlay:AddSection({ Title = "Look", Icon = "palette", Side = "Left" })
-
-Look:AddColorPicker({
-	Title = "Highlight color",
-	Default = Color3.fromRGB(10, 132, 255),
-	Flag = "HighlightColor",
-	Callback = function(color) ESPConfig.Color = color end,
-})
-
-Look:AddMultiDropdown({
-	Title = "Elements",
-	Values = { "Boxes", "Names", "Distance", "Health" },
-	Default = { "Boxes", "Names" },
-	Flag = "Elements",
-	Callback = function(list)
-		local set = {}
-		for _, v in ipairs(list) do set[v] = true end
-		ESPConfig.Boxes    = set.Boxes    or false
-		ESPConfig.Names    = set.Names    or false
-		ESPConfig.Distance = set.Distance or false
-		ESPConfig.Health   = set.Health   or false
-	end,
-})
-
-local Stats = Overlay:AddSection({ Title = "Progress", Icon = "activity", Side = "Right" })
-local Bar = Stats:AddProgressBar({ Title = "Session goal", Min = 0, Max = 100, Default = 35 })
-
-Stats:AddButton({
-	Title = "Add 10%",
-	Callback = function()
-		Bar:Set(math.min(100, Bar:Get() + 10))
-	end,
-})
-
--- ============================================================================
--- SHOP
+-- SHOP / MISC / CHAT
 -- ============================================================================
 local Items = Shop:AddSubTab({ Title = "Items", Icon = "coins" })
 Items:SetEmptyText("No items yet", "Items will appear here once the shop loads.")
 
-local Upgrades = Shop:AddSubTab({ Title = "Upgrades", Icon = "sparkles" })
-local UpgradeCard = Upgrades:AddSection({ Title = "Upgrades", Icon = "sparkles", Side = "Left" })
+local Util = Misc:AddSubTab({ Title = "Utility", Icon = "layers" })
+local U1 = Util:AddSection({ Title = "Utility", Icon = "wrench", Side = "Left" })
+tog(U1, "Anti AFK", Move, "AntiAFK", "AntiAFK", "Stops the idle kick.")
+U1:AddButton({ Title = "Rejoin Server", Callback = function()
+	if #Players:GetPlayers() <= 1 then
+		LocalPlayer:Kick("\nRejoining...")
+		task.wait()
+		TeleportService:Teleport(game.PlaceId, LocalPlayer)
+	else
+		TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
+	end
+end })
 
-UpgradeCard:AddEmptyState({ Icon = "inbox", Title = "Nothing to buy", Content = "Come back later." })
-
-UpgradeCard:AddButton({
-	Title = "Load shop",
+local U2 = Util:AddSection({ Title = "Script", Icon = "power", Side = "Right" })
+U2:AddButton({
+	Title = "Unload Script", Style = "Danger",
+	Confirm = { Title = "Unload?", Content = "Removes the UI, ESP, aimbot and all features." },
 	Callback = function()
-		local loader = Window:Loading("Loading shop...")
-		task.delay(1.5, function()
-			loader.Stop()
-			SCUI:Notify({ Title = "Shop", Content = "Loaded.", Type = "Success" })
-		end)
+		for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+		for plr in pairs(entries) do removePlayerESP(plr) end
+		for plr in pairs(chams) do removeCham(plr) end
+		if fovCircle then pcall(function() fovCircle:Remove() end) end
+		stopFly()
+		restoreLight()
+		local h = getHum()
+		if h then h.WalkSpeed = 16 end
+		espFolder:Destroy()
+		Window:Destroy()
 	end,
 })
 
--- ============================================================================
--- MISC
--- ============================================================================
-local Components = Misc:AddSubTab({ Title = "Components", Icon = "layers" })
-local Display = Components:AddSection({ Title = "Display", Icon = "type", Side = "Left" })
-
-Display:AddLabel({ Text = "A plain label. Great for short status text." })
-Display:AddDivider({})
-Display:AddDivider({ Text = "PARAGRAPH" })
-Display:AddParagraph({
-	Title = "About",
-	Content = "Paragraphs wrap automatically and are good for longer descriptions.",
-})
-
-local Feedback = Components:AddSection({ Title = "Feedback", Icon = "bell", Side = "Right" })
-
-Feedback:AddButton({
-	Title = "Info toast",
-	Callback = function()
-		SCUI:Notify({ Title = "Heads up", Content = "This is an info toast.", Type = "Info", Duration = 4 })
-	end,
-})
-
-Feedback:AddButton({
-	Title = "Warning toast",
-	Callback = function()
-		SCUI:Notify({ Title = "Careful", Content = "Something needs attention.", Type = "Warning" })
-	end,
-})
-
-Feedback:AddButton({
-	Title = "Open dialog",
-	Style = "Accent",
-	Callback = function()
-		Window:Dialog({
-			Title = "Reset settings?",
-			Content = "This restores every option to its default value.",
-			ConfirmText = "Reset",
-			CancelText = "Keep",
-			Danger = true,
-			Callback = function(confirmed)
-				SCUI:Notify({ Title = confirmed and "Reset" or "Cancelled", Type = confirmed and "Success" or "Info" })
-			end,
-		})
-	end,
-})
-
--- ============================================================================
--- CHAT
--- ============================================================================
 Chat:SetEmptyText("No messages", "Chat features are coming soon.")
 
--- ============================================================================
--- SETTINGS
--- ============================================================================
 Window:BuildSettingsTab({ Title = "Settings", Icon = "settings" })
+Window:SelectTab("Visuals")
 
--- ============================================================================
--- FINISH
--- ============================================================================
-Window:SelectTab("Fishing")
+if not hasDrawing then
+	SCUI:Notify({ Title = "Drawing missing", Content = "Your executor has no Drawing library. ESP shows chams only.", Type = "Warning", Duration = 6 })
+end
 
-SCUI:Notify({
-	Title = "Vexel.xyz",
-	Content = "Press Ctrl + K to search. Right-click a tab to favorite it.",
-	Type = "Info",
-	Duration = 5,
-})
+SCUI:Notify({ Title = "Vexel.xyz", Content = "RightShift hides the menu. Ctrl + K to search.", Type = "Info", Duration = 5 })
