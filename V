@@ -1,5 +1,5 @@
 -- ============================================================================
--- Vexel.xyz  |  Rob Rush edition (roles, aimbot, ESP, radar, spinbot, FPS boost)
+-- Vexel.xyz  |  Rob Rush edition (roles, aimbot, ESP, world ESP, radar, spinbot, FPS boost)
 -- ============================================================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 local env = (getgenv and getgenv()) or _G
@@ -7,7 +7,7 @@ if env.VexelUnload then pcall(env.VexelUnload) end
 
 -- Put a RAW link to this script here (GitHub raw / pastebin raw) so it
 -- auto-loads every time you join a new server.
-local SCRIPT_URL = "https://raw.githubusercontent.com/9d9qv2mhvh-ctrl/broooooooooooooooow/refs/heads/main/V"
+local SCRIPT_URL = ""
 
 local SCUI = loadstring(game:HttpGet'https://raw.githubusercontent.com/VoxlarWIP/SureCool-UI-bs-name-lol-/refs/heads/main/SCUIsource.lua')()
 
@@ -20,6 +20,7 @@ local VirtualUser        = game:GetService("VirtualUser")
 local MarketplaceService = game:GetService("MarketplaceService")
 local HttpService        = game:GetService("HttpService")
 local Stats              = game:GetService("Stats")
+local CollectionService  = game:GetService("CollectionService")
 
 local LocalPlayer = Players.LocalPlayer
 local Camera      = workspace.CurrentCamera
@@ -91,7 +92,7 @@ if not pcall(function() espFolder.Parent = guiParent end) then
 end
 
 -- ============================================================================
--- ESP ENGINE
+-- ESP ENGINE (players)
 -- ============================================================================
 local ESP = {
 	Enabled = true,
@@ -430,6 +431,156 @@ end)
 bind(Players.PlayerRemoving, removePlayerESP)
 
 -- ============================================================================
+-- WORLD ESP: Cargo props, Vans, Trunks
+-- ============================================================================
+local WorldESP = {
+	Enabled = false,
+	Cargo = true, Vans = true, Trunks = true,
+	MaxDist = 1500, TextSize = 13,
+	CargoColor  = Color3.fromRGB(255, 200, 60),   -- dropped / carried cargo
+	VanColor    = Color3.fromRGB(80, 200, 255),   -- cargo vans (cash inside)
+	TrunkColor  = Color3.fromRGB(190, 120, 255),  -- car trunks
+	BreachColor = Color3.fromRGB(255, 70, 70),    -- a breached (open) trunk
+}
+
+local worldEntries = {} -- [instance] = { box, boxOut, label, kind }
+
+local function wMakeEntry()
+	local e = {}
+	e.box = Drawing.new("Square")
+	e.box.Filled = false; e.box.Thickness = 1; e.box.Visible = false
+	e.boxOut = Drawing.new("Square")
+	e.boxOut.Filled = false; e.boxOut.Thickness = 3; e.boxOut.Color = Color3.new(0, 0, 0); e.boxOut.Visible = false
+	e.label = Drawing.new("Text")
+	e.label.Center = true; e.label.Outline = true; e.label.Font = 2; e.label.Size = 13; e.label.Visible = false
+	return e
+end
+
+local function wHide(e)
+	e.box.Visible = false
+	e.boxOut.Visible = false
+	e.label.Visible = false
+end
+
+local function wRemove(obj)
+	local e = worldEntries[obj]
+	if e then
+		pcall(function() e.box:Remove() end)
+		pcall(function() e.boxOut:Remove() end)
+		pcall(function() e.label:Remove() end)
+		worldEntries[obj] = nil
+	end
+end
+
+local function anchorPart(obj)
+	if obj:IsA("BasePart") then return obj end
+	if obj:IsA("Model") then return obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true) end
+	if obj:IsA("Attachment") then return obj end
+	return nil
+end
+
+local function worldPos(part)
+	if part:IsA("Attachment") then return part.WorldPosition end
+	return part.Position
+end
+
+local function wUpdate(obj, kind, color, text, camPos)
+	local part = anchorPart(obj)
+	if not part then return end
+	local pos = worldPos(part)
+	local dist = (pos - camPos).Magnitude
+	if dist > WorldESP.MaxDist then
+		local e = worldEntries[obj]
+		if e then wHide(e) end
+		return
+	end
+
+	local e = worldEntries[obj]
+	if not e then e = wMakeEntry() e.kind = kind worldEntries[obj] = e end
+
+	local sp, on = Camera:WorldToViewportPoint(pos)
+	if not on or sp.Z <= 0 then wHide(e) return end
+
+	local size = part:IsA("BasePart") and part.Size or Vector3.one * 2
+	local top = Camera:WorldToViewportPoint(pos + Vector3.new(0, size.Y, 0))
+	local h = math.clamp(math.abs(sp.Y - top.Y) * 2, 16, 160)
+	local w = h * 0.9
+	local x, y = sp.X - w / 2, sp.Y - h / 2
+
+	e.box.Position, e.box.Size, e.box.Color, e.box.Visible = Vector2.new(x, y), Vector2.new(w, h), color, true
+	e.boxOut.Position, e.boxOut.Size, e.boxOut.Visible = Vector2.new(x, y), Vector2.new(w, h), true
+	e.label.Text = ("%s [%dm]"):format(text, math.floor(dist))
+	e.label.Size = WorldESP.TextSize
+	e.label.Color = color
+	e.label.Position = Vector2.new(sp.X, y - WorldESP.TextSize - 3)
+	e.label.Visible = true
+end
+
+local worldHidden = false
+bind(RunService.RenderStepped, function()
+	if not WorldESP.Enabled then
+		if not worldHidden then
+			for _, e in pairs(worldEntries) do wHide(e) end
+			worldHidden = true
+		end
+		return
+	end
+	if not hasDrawing then return end
+	worldHidden = false
+	local camPos = Camera.CFrame.Position
+
+	-- dropped / held cargo props (client-side visual folder the game itself spawns)
+	if WorldESP.Cargo then
+		local propsFolder = Camera:FindFirstChild("RRCargoProps")
+		if propsFolder then
+			for _, part in ipairs(propsFolder:GetChildren()) do
+				if part:IsA("BasePart") then
+					wUpdate(part, "cargo", WorldESP.CargoColor, "Cargo: " .. part.Name, camPos)
+				end
+			end
+		end
+	else
+		for _, e in pairs(worldEntries) do
+			if e.kind == "cargo" then wHide(e) end
+		end
+	end
+
+	-- vans (hold cash, tagged RRCargoVan)
+	if WorldESP.Vans then
+		for _, van in ipairs(CollectionService:GetTagged("RRCargoVan")) do
+			local cash = van:GetAttribute("RRVanCash") or 0
+			local label = cash > 0 and ("Van: $" .. tostring(cash)) or "Van (empty)"
+			wUpdate(van, "van", WorldESP.VanColor, label, camPos)
+		end
+	end
+
+	-- trunks (car trunks you can loot / breach)
+	if WorldESP.Trunks then
+		for _, trunk in ipairs(CollectionService:GetTagged("RRCargoTrunk")) do
+			local count = trunk:GetAttribute("RRTrunkCount") or 0
+			local breached = trunk:GetAttribute("RRBreached") == true
+			local color = breached and WorldESP.BreachColor or WorldESP.TrunkColor
+			local label
+			if breached then
+				local endsAt = trunk:GetAttribute("RRBreachEnd") or 0
+				local left = math.max(0, math.ceil(endsAt - workspace:GetServerTimeNow()))
+				label = left > 0 and ("Trunk OPEN %d:%02d"):format(left // 60, left % 60) or "Trunk OPEN"
+			else
+				label = count > 0 and ("Trunk: " .. tostring(count) .. " items") or "Trunk (empty)"
+			end
+			wUpdate(trunk, "trunk", color, label, camPos)
+		end
+	end
+end)
+
+bind(CollectionService:GetInstanceRemovedSignal("RRCargoVan"), wRemove)
+bind(CollectionService:GetInstanceRemovedSignal("RRCargoTrunk"), wRemove)
+
+local function restoreWorldESP()
+	for obj in pairs(worldEntries) do wRemove(obj) end
+end
+
+-- ============================================================================
 -- AIMBOT + TRIGGERBOT
 -- ============================================================================
 local Aim = {
@@ -617,6 +768,7 @@ local Move = {
 	SpeedOn = false, Speed = 16, JumpOn = false, Jump = 50, InfJump = false,
 	Noclip = false, Fly = false, FlySpeed = 60, ClickTP = false,
 	Fullbright = false, FOVOn = false, FOV = 90, AntiAFK = true,
+	CarSpeedOn = false, CarSpeedMult = 1.5,
 }
 
 local function getHum()
@@ -698,6 +850,42 @@ bind(UserInputService.InputBegan, function(input, gp)
 		rayParams.FilterDescendantsInstances = { LocalPlayer.Character }
 		local hit = workspace:Raycast(ray.Origin, ray.Direction * 5000, rayParams)
 		if hit then root.CFrame = CFrame.new(hit.Position + Vector3.new(0, 4, 0)) end
+	end
+end)
+
+-- car speed: if you're seated in a VehicleSeat, nudge its max speed / torque up.
+-- NOTE: Rob Rush's cars may validate speed server-side like the noclip teleport
+-- does, so this can be overridden or snapped back by the server.
+local carSaved = {}
+local function restoreCar(seat)
+	local s = carSaved[seat]
+	if s and seat.Parent then
+		pcall(function()
+			if seat:IsA("VehicleSeat") then
+				seat.MaxSpeed = s.maxSpeed
+				seat.Torque = s.torque
+			end
+		end)
+	end
+	carSaved[seat] = nil
+end
+
+bind(RunService.Heartbeat, function()
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local seat = hum and hum.SeatPart
+
+	if Move.CarSpeedOn and seat and seat:IsA("VehicleSeat") then
+		if not carSaved[seat] then
+			carSaved[seat] = { maxSpeed = seat.MaxSpeed, torque = seat.Torque }
+		end
+		seat.MaxSpeed = carSaved[seat].maxSpeed * Move.CarSpeedMult
+		seat.Torque = carSaved[seat].torque * Move.CarSpeedMult
+	else
+		for s in pairs(carSaved) do
+			if s ~= seat then restoreCar(s) end
+		end
+		if not Move.CarSpeedOn and seat then restoreCar(seat) end
 	end
 end)
 
@@ -1200,6 +1388,21 @@ col(E4, "Visible Color", ESP, "VisColor", "ESPVisColor")
 col(E4, "Skeleton Color", ESP, "SkelColor", "ESPSkelColor")
 col(E4, "Text Color", ESP, "TextColor", "ESPTextColor")
 
+local WorldObjPage = Visuals:AddSubTab({ Title = "Loot", Icon = "package" })
+local WE1 = WorldObjPage:AddSection({ Title = "World ESP", Icon = "package", Side = "Left" })
+tog(WE1, "Enabled", WorldESP, "Enabled", "WorldESPEnabled", "Shows cargo, vans and trunks through walls.")
+tog(WE1, "Dropped / Carried Cargo", WorldESP, "Cargo", "WorldESPCargo", "Bags and cargo props people are holding or dropped.")
+tog(WE1, "Cargo Vans", WorldESP, "Vans", "WorldESPVans", "Shows how much cash is inside each van.")
+tog(WE1, "Car Trunks", WorldESP, "Trunks", "WorldESPTrunks", "Shows item count, and whether it's breached open.")
+sld(WE1, "Max Distance", WorldESP, "MaxDist", "WorldESPMaxDist", 100, 5000, 100, " st")
+sld(WE1, "Text Size", WorldESP, "TextSize", "WorldESPTextSize", 10, 20, 1)
+
+local WE2 = WorldObjPage:AddSection({ Title = "Colors", Icon = "palette", Side = "Right" })
+col(WE2, "Cargo Color", WorldESP, "CargoColor", "WorldESPColCargo")
+col(WE2, "Van Color", WorldESP, "VanColor", "WorldESPColVan")
+col(WE2, "Trunk Color", WorldESP, "TrunkColor", "WorldESPColTrunk")
+col(WE2, "Breached Trunk Color", WorldESP, "BreachColor", "WorldESPColBreach")
+
 local WorldPage = Visuals:AddSubTab({ Title = "World", Icon = "sun" })
 local W1 = WorldPage:AddSection({ Title = "World", Icon = "sun", Side = "Left" })
 tog(W1, "Fullbright", Move, "Fullbright", "Fullbright", "Removes darkness and fog.", function(v)
@@ -1247,6 +1450,12 @@ tog(M2, "Noclip", Move, "Noclip", "Noclip")
 tog(M2, "Fly", Move, "Fly", "Fly", "WASD to move, Space up, Shift down.")
 sld(M2, "Fly Speed", Move, "FlySpeed", "FlySpeed", 10, 250, 1)
 tog(M2, "Ctrl + Click Teleport", Move, "ClickTP", "ClickTP", "Hold Left Ctrl and click to teleport.")
+
+local CarPage = Movement:AddSubTab({ Title = "Vehicles", Icon = "car" })
+local C0 = CarPage:AddSection({ Title = "Car Speed", Icon = "car", Side = "Left" })
+tog(C0, "Enabled", Move, "CarSpeedOn", "CarSpeedOn",
+	"Boosts MaxSpeed/Torque while you're seated in a VehicleSeat. The server may still cap or override this.")
+sld(C0, "Speed Multiplier", Move, "CarSpeedMult", "CarSpeedMult", 1, 4, 0.1, "x")
 
 -- ============================================================================
 -- SHOP / CHAT
@@ -1395,8 +1604,10 @@ env.VexelUnload = function()
 	for plr in pairs(entries) do removePlayerESP(plr) end
 	for plr in pairs(chams) do removeCham(plr) end
 	for plr in pairs(hbSaved) do hbRestore(plr) end
+	for s in pairs(carSaved) do restoreCar(s) end
 	restoreFPS()
 	restoreExtras()
+	restoreWorldESP()
 	for _, l in ipairs(crossLines) do pcall(function() l:Remove() end) end
 	if fovCircle then pcall(function() fovCircle:Remove() end) end
 	if fpsText then pcall(function() fpsText:Remove() end) end
@@ -1413,7 +1624,7 @@ end
 applyFPS()
 
 if not hasDrawing then
-	SCUI:Notify({ Title = "Drawing missing", Content = "Your executor has no Drawing library. ESP, radar and the FOV circle won't show.", Type = "Warning", Duration = 6 })
+	SCUI:Notify({ Title = "Drawing missing", Content = "Your executor has no Drawing library. ESP, world ESP, radar and the FOV circle won't show.", Type = "Warning", Duration = 6 })
 end
 if SCRIPT_URL == "" then
 	SCUI:Notify({ Title = "Auto load", Content = "Set SCRIPT_URL at the top of the script to auto-load in new servers.", Type = "Warning", Duration = 7 })
