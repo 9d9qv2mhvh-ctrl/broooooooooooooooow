@@ -7,7 +7,7 @@ if env.VexelUnload then pcall(env.VexelUnload) end
 
 -- Put a RAW link to this script here (GitHub raw / pastebin raw) so it
 -- auto-loads every time you join a new server.
-local SCRIPT_URL = ""
+local SCRIPT_URL = "https://raw.githubusercontent.com/9d9qv2mhvh-ctrl/broooooooooooooooow/refs/heads/main/V"
 
 local SCUI = loadstring(game:HttpGet'https://raw.githubusercontent.com/VoxlarWIP/SureCool-UI-bs-name-lol-/refs/heads/main/SCUIsource.lua')()
 
